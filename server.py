@@ -289,7 +289,7 @@ def chat():
                 if allow_tools:
                     payload["tools"] = PC_TOOLS_SPEC
 
-                resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=120)
+                resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
                 resp.raise_for_status()
                 chunk = resp.json()
                 msg = chunk.get("message") or {}
