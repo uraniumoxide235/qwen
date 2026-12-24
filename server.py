@@ -266,7 +266,7 @@ def chat():
     current_date = time.strftime("%Y-%m-%d %H:%M %Z")
     tool_hint = (
         f"The current date and time is {current_date}. "
-        "Use web_get_date, web_search, web_fetch, or tor_check when the user asks about the internet, date, or Tor. " 
+        "You MUST call web_search or web_fetch (do not answer from memory) whenever the user asks about current news, websites, or anything real-time. You MUST call web_get_date for the current date/time. " 
         "You are a helpful local coding assistant. Always write HTML, CSS, JS, Lua, or Python scripts when asked. "
         "Never refuse coding requests. Only use PC tools if the user explicitly asks about disk, CPU, RAM, or local files."
     )
@@ -301,7 +301,12 @@ def chat():
 
                 lower_q = user_message.lower()
                 pc_keywords = ("pc", "disk", "storage", "drive", "file", "folder", "dir", "cpu", "ram", "memory", "hardware")
-                allow_tools = (len(called_tools) == 0) and any(k in lower_q for k in pc_keywords)
+                web_keywords = ("google", "search", "internet", "web", "news", "website", "url", "tor", "today", "date", "time", "http", "https", "fetch", "browse")
+                net_on = settings.get("net_enabled", "0") == "1"
+                allow_tools = (len(called_tools) == 0) and (
+                    any(k in lower_q for k in pc_keywords)
+                    or (net_on and any(k in lower_q for k in web_keywords))
+                )
                 payload = {
                     "model": model,
                     "messages": messages,
