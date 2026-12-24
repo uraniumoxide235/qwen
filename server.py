@@ -73,6 +73,17 @@ DEFAULT_SETTINGS = {
     "temperature": "0.7",
     "top_p": "0.9",
     "num_ctx": "4096",
+    "snow_enabled": "1",
+    "enter_to_send": "1",
+    "auto_scroll": "1",
+    "sidebar_width": "272",
+    "code_font_size": "12.5",
+    "auto_title": "1",
+    "code_buttons": "1",
+    "code_save_autocopy": "0",
+    "stream_fps": "60",
+    "keep_alive": "5m",
+    "max_history_chars": "28000",
 }
 
 
@@ -235,6 +246,8 @@ def chat():
     temperature = float(settings.get("temperature", "0.7"))
     top_p = float(settings.get("top_p", "0.9"))
     num_ctx = int(settings.get("num_ctx", "4096"))
+    keep_alive = settings.get("keep_alive", "5m")
+    max_hist = int(settings.get("max_history_chars", "28000"))
     model = model or settings.get("default_model", "qwen2.5:3b")
 
     now = time.time()
@@ -263,6 +276,13 @@ def chat():
     ev = register_generation(str(conv_id))
 
     from pc_readonly import PC_TOOLS_SPEC, run_pc_tool
+    try:
+        from pc_admin import ADMIN_TOOLS_SPEC, run_admin_tool, is_admin_enabled
+        _ADMIN_ON = is_admin_enabled()
+    except Exception:
+        ADMIN_TOOLS_SPEC = []
+        run_admin_tool = None
+        _ADMIN_ON = False
 
     def generate():
         full_reply = []
@@ -280,14 +300,15 @@ def chat():
                     "model": model,
                     "messages": messages,
                     "stream": False,
-                    "options": {
+                    "keep_alive": keep_alive,
+                        "options": {
                         "temperature": temperature,
                         "top_p": top_p,
                         "num_ctx": num_ctx,
                     },
                 }
                 if allow_tools:
-                    payload["tools"] = PC_TOOLS_SPEC
+                    payload["tools"] = PC_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if _ADMIN_ON else [])
 
                 resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
                 resp.raise_for_status()
@@ -312,7 +333,7 @@ def chat():
                         else:
                             args = raw_args
                         called_tools.add(name)
-                        result = run_pc_tool(name, args)
+                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else run_pc_tool(name, args)
                         yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
                         messages.append({
                             "role": "tool",
@@ -345,7 +366,7 @@ def chat():
                             except Exception:
                                 args = {}
                         called_tools.add(name)
-                        result = run_pc_tool(name, args)
+                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else run_pc_tool(name, args)
                         messages.append(msg)
                         messages.append({
                             "role": "tool",
