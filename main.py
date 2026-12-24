@@ -7,6 +7,9 @@ import socket
 import threading
 
 import webview
+from updater import check_and_update
+
+check_and_update()
 
 from server import app
 
