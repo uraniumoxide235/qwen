@@ -31,7 +31,7 @@ def web_search(query: str, net_enabled=True, tor_enabled=False):
         r.raise_for_status()
         text = html.unescape(r.text)
         results = []
-        for m in re.finditer(r"result__a[^>]*href="([^"]+)"[^>]*>(.*?)</a>", text, re.S):
+        for m in re.finditer(r'result__a[^>]*href="([^"]+)"[^>]*>(.*?)</a>', text, re.S):
             href, title = m.group(1), re.sub(r"<.*?>", "", m.group(2))
             if href.startswith("//duckduckgo.com/l/?uddg="):
                 href = href.split("uddg=")[1].split("&")[0]
