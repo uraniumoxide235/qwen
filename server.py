@@ -312,21 +312,54 @@ def chat():
             return run_web_tool(name, args, net_on, tor_on)
         return run_pc_tool(name, args)
 
+    def _unwrap_args(args):
+        if isinstance(args, dict):
+            out = {}
+            for k, v in args.items():
+                if isinstance(v, dict) and "value" in v:
+                    out[k] = v["value"]
+                else:
+                    out[k] = v
+            return out
+        return args if isinstance(args, dict) else {}
+
     def extract_leaked(content):
-        # Find raw JSON object or ```json ... ``` block with "name" key
+        # 1) Remove <tools>...</tools> pseudo block if present
+        cleaned = re.sub(r"<tools>[\s\S]*?</tools>", "", content, flags=re.I).strip()
+
         candidates = []
-        for m in re.finditer(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", content):
+        for m in re.finditer(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", cleaned):
             candidates.append(m.group(1))
-        stripped = content.strip()
+        for m in re.finditer(r"(\{\s*\"name\"[\s\S]*?\})", cleaned):
+            candidates.append(m.group(1))
+        stripped = cleaned.strip()
         if stripped.startswith("{") and stripped.endswith("}"):
             candidates.append(stripped)
+
         for cand in candidates:
             try:
                 parsed = json.loads(cand)
                 if isinstance(parsed, dict) and "name" in parsed:
-                    return parsed, cand
+                    parsed["arguments"] = _unwrap_args(parsed.get("arguments") or {})
+                    return parsed, cleaned
             except Exception:
                 continue
+
+        # Fallback regex for malformed/truncated JSON like {"name": "web_search", "arguments": {"query": {"type": "string", "value": "..."}}}
+        m = re.search(r"\"name\"\s*:\s*\"([^\"]+)\"", cleaned)
+        if m:
+            name = m.group(1)
+            qm = re.search(r"\"query\"\s*:\s*\{\s*\"type\"\s*:\s*\"string\"\s*,\s*\"value\"\s*:\s*\"([^\"]*)\"", cleaned)
+            if qm:
+                return {"name": name, "arguments": {"query": qm.group(1)}}, cleaned
+            qm2 = re.search(r"\"query\"\s*:\s*\"([^\"]*)\"", cleaned)
+            if qm2:
+                return {"name": name, "arguments": {"query": qm2.group(1)}}, cleaned
+            um = re.search(r"\"url\"\s*:\s*\"([^\"]*)\"", cleaned)
+            if um:
+                return {"name": name, "arguments": {"url": um.group(1)}}, cleaned
+            return {"name": name, "arguments": {}}, cleaned
+
         return None, None
 
     def generate():
