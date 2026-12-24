@@ -603,3 +603,39 @@ button.primary, button[type="submit"], #send-btn {
   height: 16px;
   accent-color: var(--accent);
 }
+
+.slider-val {
+  float: right;
+  font-size: 11px;
+  color: var(--gold);
+  font-weight: 600;
+}
+input[type="range"] {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+input[type="range"]:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.tool-activity {
+  position: fixed;
+  top: 14px;
+  right: 24px;
+  z-index: 120;
+  padding: 5px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  border: 1px solid var(--border);
+  background: rgba(15, 25, 22, 0.92);
+  color: var(--text);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(8px);
+}
+.tool-activity[hidden] { display: none; }
+.tool-activity.web { border-color: #52d19a; color: #9be3c2; }
+.tool-activity.tor { border-color: #c084fc; color: #d8b4fe; }
+.tool-activity.tool { border-color: var(--gold); color: var(--gold); }

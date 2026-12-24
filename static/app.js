@@ -37,6 +37,27 @@ function estimateTokens(str) {
   return len ? Math.max(1, Math.ceil(len / 4)) : 0;
 }
 
+
+const toolActivityEl = document.getElementById("tool-activity");
+let toolActivityTimer = null;
+
+function showToolActivity(label, kind = "tool") {
+  if (!toolActivityEl) return;
+  const icon = kind === "web" ? "🌐" : kind === "tor" ? "🧅" : "⚙";
+  toolActivityEl.textContent = `${icon} ${label}`;
+  toolActivityEl.className = "tool-activity " + kind;
+  toolActivityEl.hidden = false;
+  if (toolActivityTimer) clearTimeout(toolActivityTimer);
+  toolActivityTimer = setTimeout(() => {
+    if (toolActivityEl) toolActivityEl.hidden = true;
+  }, 6000);
+}
+
+function clearToolActivity() {
+  if (!toolActivityEl) return;
+  toolActivityEl.hidden = true;
+}
+
 function updateTokenMeter({ ctxChars = null, outText = null, streaming = false, startTime = null } = {}) {
   if (!tokenMeterEl) return;
   tokenMeterEl.classList.toggle("streaming", !!streaming);
@@ -324,6 +345,13 @@ form.addEventListener("submit", async (e) => {
         if (payload === "[DONE]") continue;
         let json;
         try { json = JSON.parse(payload); } catch { continue; }
+        if (json.tool_activity) {
+          const name = json.tool_activity.name || "tool";
+          const kind = name.includes("tor") ? "tor" : (name.startsWith("web_") ? "web" : "tool");
+          const extra = json.tool_activity.query ? `: ${json.tool_activity.query}` : (json.tool_activity.url ? `: ${json.tool_activity.url}` : "");
+          showToolActivity(name + extra, kind);
+          continue;
+        }
         if (json.error) {
           typingEl.innerHTML = `<em class="msg-error">Error: ${escapeHtml(json.error)}</em>`;
           continue;
@@ -344,6 +372,7 @@ form.addEventListener("submit", async (e) => {
   } finally {
     activeController = null;
     setStreamingUI(false);
+    setTimeout(clearToolActivity, 4000);
     updateTokenMeter({ outText: fullText, streaming: false });
     if (fullText) {
       const bubble = typingEl.closest(".message-bubble");
@@ -466,6 +495,13 @@ async function openSettings() {
   document.getElementById("set-auto-title").checked = s.auto_title !== "0";
   document.getElementById("set-code-buttons").checked = s.code_buttons !== "0";
   document.getElementById("set-code-save-autocopy").checked = s.code_save_autocopy === "1";
+  const netEl = document.getElementById("set-net-enabled");
+  const torEl = document.getElementById("set-tor-enabled");
+  netEl.value = s.net_enabled === "1" ? "1" : "0";
+  torEl.value = s.tor_enabled === "1" ? "1" : "0";
+  document.getElementById("net-val").textContent = netEl.value === "1" ? "ON" : "OFF";
+  document.getElementById("tor-val").textContent = torEl.value === "1" ? "ON" : "OFF";
+  torEl.disabled = netEl.value !== "1";
   settingsModal.hidden = false;
 }
 
@@ -492,6 +528,8 @@ async function saveSettings() {
     auto_title: document.getElementById("set-auto-title").checked ? "1" : "0",
     code_buttons: document.getElementById("set-code-buttons").checked ? "1" : "0",
     code_save_autocopy: document.getElementById("set-code-save-autocopy").checked ? "1" : "0",
+    net_enabled: document.getElementById("set-net-enabled").value,
+    tor_enabled: document.getElementById("set-tor-enabled").value,
   };
   const res = await fetch("/api/settings", {
     method: "POST",
@@ -533,3 +571,20 @@ if (settingsModal) {
   updateTokenMeter({ ctxChars: 0, outText: "", streaming: false });
   input.focus();
 })();
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "set-net-enabled") {
+    const on = e.target.value === "1";
+    document.getElementById("net-val").textContent = on ? "ON" : "OFF";
+    const torEl = document.getElementById("set-tor-enabled");
+    if (!on) {
+      torEl.value = "0";
+      document.getElementById("tor-val").textContent = "OFF";
+    }
+    torEl.disabled = !on;
+  }
+  if (e.target.id === "set-tor-enabled") {
+    const on = e.target.value === "1";
+    document.getElementById("tor-val").textContent = on ? "ON" : "OFF";
+  }
+});

@@ -44,7 +44,8 @@
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
           </button>
         </form>
-        <div id="token-meter" class="token-meter" title="Live token usage">
+              <div id="tool-activity" class="tool-activity" hidden></div>
+      <div id="token-meter" class="token-meter" title="Live token usage">
           <span id="tok-ctx">ctx 0</span>
           <span class="tok-sep">·</span>
           <span id="tok-out">out 0</span>
@@ -132,6 +133,14 @@
           <input id="set-code-save-autocopy" type="checkbox">
           <span>Auto-copy code when clicking Save</span>
         </label>
+        <div class="modal-row">
+          <label>Internet access <span id="net-val" class="slider-val">OFF</span>
+            <input id="set-net-enabled" type="range" min="0" max="1" step="1" value="0">
+          </label>
+          <label>Tor access <span id="tor-val" class="slider-val">OFF</span>
+            <input id="set-tor-enabled" type="range" min="0" max="1" step="1" value="0">
+          </label>
+        </div>
       </div>
       <div class="modal-footer">
         <button id="settings-cancel" type="button">Cancel</button>
