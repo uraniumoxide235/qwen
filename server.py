@@ -372,11 +372,15 @@ def chat():
 def api_chat_stop():
     data = request.get_json(silent=True) or {}
     conv_id = str(data.get("conversation_id") or "default")
+    stopped = False
     with ACTIVE_GENERATIONS_LOCK:
         ev = ACTIVE_GENERATIONS.get(conv_id)
-        stopped = False
         if ev:
             ev.set()
+            stopped = True
+        # Also stop any other active generation if conv_id fallback mismatched
+        for k, v in list(ACTIVE_GENERATIONS.items()):
+            v.set()
             stopped = True
     return jsonify({"stopped": stopped, "conversation_id": conv_id})
 

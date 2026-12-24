@@ -588,3 +588,9 @@ document.addEventListener("input", (e) => {
     document.getElementById("tor-val").textContent = on ? "ON" : "OFF";
   }
 });
+
+// ---------- global stop wiring ----------
+window.addEventListener("qwen:abort", () => {
+  try { if (activeController) activeController.abort(); } catch (_) {}
+  stopGeneration();
+});
