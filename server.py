@@ -332,20 +332,33 @@ def chat():
     def generate():
         full_reply = []
         called = set()
+        last_results = {}
         try:
             messages = list(history)
             for _round in range(5):
                 if ev.is_set():
                     break
 
-                tools = list(WEB_TOOLS_SPEC) if net_on else []
+                tools = []
+                if net_on:
+                    for t in WEB_TOOLS_SPEC:
+                        tname = t["function"]["name"]
+                        if tname == "web_search" and "web_search" in called:
+                            continue
+                        if tname == "web_fetch" and "web_fetch" in called and "web_search" not in called:
+                            continue
+                        if tname == "tor_check" and "web_search" in called:
+                            continue
+                        tools.append(t)
                 if _round == 0:
-                    tools = list(PC_TOOLS_SPEC) + tools
+                    for t in PC_TOOLS_SPEC:
+                        if t["function"]["name"] not in called:
+                            tools.append(t)
 
                 payload = {
                     "model": model,
                     "messages": messages,
-                    "stream": False,
+                    "stream": True,
                     "keep_alive": keep_alive,
                     "options": {
                         "temperature": temperature,
@@ -356,61 +369,96 @@ def chat():
                 if tools:
                     payload["tools"] = tools
 
-                resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
-                resp.raise_for_status()
-                chunk = resp.json()
-                msg = chunk.get("message") or {}
-                tool_calls = msg.get("tool_calls") or []
-                content = msg.get("content") or ""
+                with requests.post(f"{ollama_url}/api/chat", json=payload, stream=True, timeout=6000) as resp:
+                    resp.raise_for_status()
+                    round_content = []
+                    round_tool_calls = []
+                    for line in resp.iter_lines():
+                        if ev.is_set():
+                            resp.close()
+                            break
+                        if not line:
+                            continue
+                        chunk = json.loads(line)
+                        msg = chunk.get("message") or {}
+                        piece = msg.get("content") or ""
+                        tcs = msg.get("tool_calls") or []
+                        if tcs:
+                            round_tool_calls.extend(tcs)
+                        if piece:
+                            round_content.append(piece)
+                            # Buffer potential leaked JSON tool call: if starts with { or ``` hold briefly
+                            joined = "".join(round_content)
+                            stripped = joined.strip()
+                            if stripped.startswith("{") or stripped.startswith("```"):
+                                # wait until round ends to see if it is a leaked JSON call
+                                pass
+                            else:
+                                full_reply.append(piece)
+                                yield "data: " + json.dumps({"content": piece}) + "\n\n"
+                        if chunk.get("done"):
+                            break
 
-                if tool_calls:
-                    messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
-                    for tc in tool_calls:
-                        fn = tc.get("function") or {}
-                        name = fn.get("name") or ""
-                        raw_args = fn.get("arguments") or {}
-                        if isinstance(raw_args, str):
-                            try:
-                                args = json.loads(raw_args)
-                            except Exception:
-                                args = {}
-                        else:
-                            args = raw_args
-                        called.add(name)
-                        result = dispatch_tool(name, args)
-                        yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
-                        yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
-                        messages.append({
-                            "role": "tool",
-                            "name": name,
-                            "content": json.dumps(result)[:12000],
-                        })
-                    continue
+                    raw_round = "".join(round_content)
 
-                leaked, raw_cand = extract_leaked(content)
-                if leaked:
-                    name = leaked.get("name", "")
-                    args = leaked.get("arguments") or {}
-                    if isinstance(args, str):
-                        try:
-                            args = json.loads(args)
-                        except Exception:
-                            args = {}
-                    result = dispatch_tool(name, args)
-                    messages.append({"role": "assistant", "content": content})
-                    messages.append({
-                        "role": "tool",
-                        "name": name,
-                        "content": json.dumps(result)[:12000],
-                    })
-                    yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
-                    yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
-                    continue
+                    if round_tool_calls:
+                        messages.append({"role": "assistant", "content": raw_round, "tool_calls": round_tool_calls})
+                        for tc in round_tool_calls:
+                            fn = tc.get("function") or {}
+                            name = fn.get("name") or ""
+                            raw_args = fn.get("arguments") or {}
+                            if isinstance(raw_args, str):
+                                try:
+                                    args = json.loads(raw_args)
+                                except Exception:
+                                    args = {}
+                            else:
+                                args = raw_args
+                            called.add(name)
+                            result = dispatch_tool(name, args)
+                            last_results[name] = result
+                            yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
+                            yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
+                            messages.append({
+                                "role": "tool",
+                                "name": name,
+                                "content": json.dumps(result)[:12000],
+                            })
+                        continue
 
-                if content:
-                    full_reply.append(content)
-                    yield "data: " + json.dumps({"content": content}) + "\n\n"
-                break
+                    leaked, raw_cand = extract_leaked(raw_round)
+                    if leaked and _round < 3:
+                        name = leaked.get("name", "")
+                        if name not in called:
+                            args = leaked.get("arguments") or {}
+                            if isinstance(args, str):
+                                try:
+                                    args = json.loads(args)
+                                except Exception:
+                                    args = {}
+                            called.add(name)
+                            result = dispatch_tool(name, args)
+                            last_results[name] = result
+                            messages.append({"role": "assistant", "content": raw_round})
+                            messages.append({
+                                "role": "tool",
+                                "name": name,
+                                "content": json.dumps(result)[:12000],
+                            })
+                            yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
+                            yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
+                            continue
+
+                    # If the buffered round started like JSON but wasn\x27t a tool call, flush it
+                    if raw_round and not full_reply:
+                        full_reply.append(raw_round)
+                        yield "data: " + json.dumps({"content": raw_round}) + "\n\n"
+                    break
+
+            if not full_reply and last_results:
+                summary = "Here is what the web search returned:\n" + json.dumps(last_results, indent=2)[:2000]
+                full_reply.append(summary)
+                yield "data: " + json.dumps({"content": summary}) + "\n\n"
 
         except requests.exceptions.RequestException as e:
             yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
