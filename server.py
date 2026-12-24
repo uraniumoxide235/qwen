@@ -250,6 +250,8 @@ def chat():
     num_ctx = int(settings.get("num_ctx", "4096"))
     keep_alive = settings.get("keep_alive", "5m")
     max_hist = int(settings.get("max_history_chars", "28000"))
+    net_on = settings.get("net_enabled", "0") == "1"
+    tor_on = settings.get("tor_enabled", "0") == "1"
     model = model or settings.get("default_model", "qwen2.5:3b")
 
     now = time.time()
@@ -266,13 +268,13 @@ def chat():
     current_date = time.strftime("%Y-%m-%d %H:%M %Z")
     tool_hint = (
         f"The current date and time is {current_date}. "
-        "If internet access is ON, you MUST CALL web_search or web_fetch before answering any question about current news, dates, websites, or live info. "
+        "If internet access is ON, you MUST call web_search or web_fetch before answering any question about current news, dates, websites, or live info. "
         "Never guess from memory and never just say google it. "
         "You are a helpful local coding assistant. Always write HTML, CSS, JS, Lua, or Python scripts when asked. "
         "Never refuse coding requests. Only use PC tools if the user explicitly asks about disk, CPU, RAM, or local files."
     )
-    combined_sys = (sys_prompt + chr(10) + chr(10) + tool_hint).strip()
-    combined_sys = (sys_prompt + chr(10) + chr(10) + tool_hint).strip()
+    combined_sys = (sys_prompt + "\n\n" + tool_hint).strip()
+    history = _trim_history([{"role": "system", "content": combined_sys}] + history, max_hist)
 
     conv = db.execute("SELECT title FROM conversations WHERE id = ?", (conv_id,)).fetchone()
     if conv and conv["title"] == "New chat":
@@ -284,42 +286,58 @@ def chat():
 
     from pc_readonly import PC_TOOLS_SPEC, run_pc_tool
     from web_tools import WEB_TOOLS_SPEC, run_web_tool
-    try:
-        from pc_admin import ADMIN_TOOLS_SPEC, run_admin_tool, is_admin_enabled
-        _ADMIN_ON = is_admin_enabled()
-    except Exception:
-        ADMIN_TOOLS_SPEC = []
-        run_admin_tool = None
-        _ADMIN_ON = False
+
+    pc_names = {t["function"]["name"] for t in PC_TOOLS_SPEC}
+    web_names = {t["function"]["name"] for t in WEB_TOOLS_SPEC}
+
+    def dispatch_tool(name, args):
+        if name in web_names:
+            return run_web_tool(name, args, net_on, tor_on)
+        return run_pc_tool(name, args)
+
+    def extract_leaked(content):
+        # Find raw JSON object or ```json ... ``` block with "name" key
+        candidates = []
+        for m in re.finditer(r"```(?:json)?\s*(\{[\s\S]*?\})\s*```", content):
+            candidates.append(m.group(1))
+        stripped = content.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            candidates.append(stripped)
+        for cand in candidates:
+            try:
+                parsed = json.loads(cand)
+                if isinstance(parsed, dict) and "name" in parsed:
+                    return parsed, cand
+            except Exception:
+                continue
+        return None, None
 
     def generate():
         full_reply = []
-        called_tools = set()
+        called = set()
         try:
             messages = list(history)
-            for _round in range(4):
+            for _round in range(5):
                 if ev.is_set():
                     break
 
-                lower_q = user_message.lower()
-                pc_keywords = ("pc", "disk", "storage", "drive", "file", "folder", "dir", "cpu", "ram", "memory", "hardware")
-                net_on = settings.get("net_enabled", "0") == "1"
-                allow_tools = (len(called_tools) < 4) and (
-                    any(k in lower_q for k in pc_keywords) or net_on
-                )
+                tools = list(WEB_TOOLS_SPEC) if net_on else []
+                if _round == 0:
+                    tools = list(PC_TOOLS_SPEC) + tools
+
                 payload = {
                     "model": model,
                     "messages": messages,
                     "stream": False,
                     "keep_alive": keep_alive,
-                        "options": {
+                    "options": {
                         "temperature": temperature,
                         "top_p": top_p,
                         "num_ctx": num_ctx,
                     },
                 }
-                if allow_tools or (settings.get("net_enabled", "0") == "1" and _round < 3):
-                    payload["tools"] = (PC_TOOLS_SPEC if allow_tools else []) + WEB_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if (_ADMIN_ON and allow_tools) else [])
+                if tools:
+                    payload["tools"] = tools
 
                 resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
                 resp.raise_for_status()
@@ -328,13 +346,11 @@ def chat():
                 tool_calls = msg.get("tool_calls") or []
                 content = msg.get("content") or ""
 
-                if tool_calls and allow_tools:
-                    messages.append(msg)
+                if tool_calls:
+                    messages.append({"role": "assistant", "content": content, "tool_calls": tool_calls})
                     for tc in tool_calls:
                         fn = tc.get("function") or {}
                         name = fn.get("name") or ""
-                        if name in called_tools:
-                            continue
                         raw_args = fn.get("arguments") or {}
                         if isinstance(raw_args, str):
                             try:
@@ -343,8 +359,9 @@ def chat():
                                 args = {}
                         else:
                             args = raw_args
-                        called_tools.add(name)
-                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else (run_web_tool(name, args, settings.get("net_enabled", "0") == "1", settings.get("tor_enabled", "0") == "1") if name in {t["function"]["name"] for t in WEB_TOOLS_SPEC} else run_pc_tool(name, args))
+                        called.add(name)
+                        result = dispatch_tool(name, args)
+                        yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
                         yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
                         messages.append({
                             "role": "tool",
@@ -353,39 +370,25 @@ def chat():
                         })
                     continue
 
-                leaked = None
-                stripped = content.strip()
-                if stripped.startswith("```"):
-                    stripped = stripped.strip("`").strip()
-                    if stripped.startswith("json"):
-                        stripped = stripped[4:].strip()
-                if stripped.startswith("{") and stripped.endswith("}"):
-                    try:
-                        parsed = json.loads(stripped)
-                        if isinstance(parsed, dict) and "name" in parsed:
-                            leaked = parsed
-                    except Exception:
-                        pass
-
-                if leaked and allow_tools:
+                leaked, raw_cand = extract_leaked(content)
+                if leaked:
                     name = leaked.get("name", "")
-                    if name not in called_tools:
-                        args = leaked.get("arguments") or {}
-                        if isinstance(args, str):
-                            try:
-                                args = json.loads(args)
-                            except Exception:
-                                args = {}
-                        called_tools.add(name)
-                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else (run_web_tool(name, args, settings.get("net_enabled", "0") == "1", settings.get("tor_enabled", "0") == "1") if name in {t["function"]["name"] for t in WEB_TOOLS_SPEC} else run_pc_tool(name, args))
-                        messages.append(msg)
-                        messages.append({
-                            "role": "tool",
-                            "name": name,
-                            "content": json.dumps(result)[:12000],
-                        })
-                        yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
-                        continue
+                    args = leaked.get("arguments") or {}
+                    if isinstance(args, str):
+                        try:
+                            args = json.loads(args)
+                        except Exception:
+                            args = {}
+                    result = dispatch_tool(name, args)
+                    messages.append({"role": "assistant", "content": content})
+                    messages.append({
+                        "role": "tool",
+                        "name": name,
+                        "content": json.dumps(result)[:12000],
+                    })
+                    yield "data: " + json.dumps({"tool_activity": {"name": name, "query": args.get("query"), "url": args.get("url")}}) + "\n\n"
+                    yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
+                    continue
 
                 if content:
                     full_reply.append(content)
