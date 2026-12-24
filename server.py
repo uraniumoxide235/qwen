@@ -227,6 +227,22 @@ def clear_generation(conv_id, ev):
             ACTIVE_GENERATIONS.pop(conv_id, None)
 
 
+
+def _trim_history(messages, max_chars=28000):
+    sys_msgs = [m for m in messages if m.get("role") == "system"]
+    rest = [m for m in messages if m.get("role") != "system"]
+    out = []
+    total = sum(len(m.get("content", "")) for m in sys_msgs)
+    for m in reversed(rest):
+        c = len(m.get("content", ""))
+        if out and total + c > max_chars:
+            break
+        out.append(m)
+        total += c
+    out.reverse()
+    return sys_msgs + out
+
+
 def _build_history(db, conv_id):
     rows = db.execute(
         "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id ASC",
