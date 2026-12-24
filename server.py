@@ -4,6 +4,7 @@ Handles conversation storage (SQLite), settings, workspace upload,
 read-only PC tools, and proxies streaming chat requests to Ollama.
 """
 import json
+import re
 import sqlite3
 import threading
 import time
