@@ -1,0 +1,8 @@
+.venv/
+chats.db
+__pycache__/
+*.pyc
+workspace/uploads/*
+!workspace/uploads/.gitkeep
+*.bak
+*.broken*

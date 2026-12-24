@@ -1,0 +1,118 @@
+# ---------- chat (streaming) ----------
+
+import threading
+
+ACTIVE_GENERATIONS = {}
+ACTIVE_GENERATIONS_LOCK = threading.Lock()
+
+
+def register_generation(conv_id):
+    ev = threading.Event()
+    with ACTIVE_GENERATIONS_LOCK:
+        old = ACTIVE_GENERATIONS.get(conv_id)
+        if old:
+            old.set()
+        ACTIVE_GENERATIONS[conv_id] = ev
+    return ev
+
+
+def clear_generation(conv_id, ev):
+    with ACTIVE_GENERATIONS_LOCK:
+        if ACTIVE_GENERATIONS.get(conv_id) is ev:
+            ACTIVE_GENERATIONS.pop(conv_id, None)
+
+
+def _build_history(db, conv_id):
+    rows = db.execute(
+        "SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY id ASC",
+        (conv_id,),
+    ).fetchall()
+    return [{"role": r["role"], "content": r["content"]} for r in rows]
+
+
+@app.route("/api/chat", methods=["POST"])
+def chat():
+    data = request.get_json(force=True)
+    conv_id = data["conversation_id"]
+    user_message = data["message"]
+    model = data.get("model", "qwen2.5:3b")
+
+    db = get_db()
+    now = time.time()
+    db.execute(
+        "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+        (conv_id, user_message, now),
+    )
+    db.execute("UPDATE conversations SET updated_at = ?, model = ? WHERE id = ?", (now, model, conv_id))
+    db.commit()
+
+    history = _build_history(db, conv_id)
+
+    conv = db.execute("SELECT title FROM conversations WHERE id = ?", (conv_id,)).fetchone()
+    if conv and conv["title"] == "New chat":
+        title = user_message.strip().replace("\n", " ")[:48]
+        db.execute("UPDATE conversations SET title = ? WHERE id = ?", (title or "New chat", conv_id))
+        db.commit()
+
+    ev = register_generation(str(conv_id))
+
+    def generate():
+        full_reply = []
+        aborted = False
+        try:
+            with requests.post(
+                f"{OLLAMA_URL}/api/chat",
+                json={"model": model, "messages": history, "stream": True},
+                stream=True,
+                timeout=120,
+            ) as r:
+                r.raise_for_status()
+                for line in r.iter_lines():
+                    if ev.is_set():
+                        aborted = True
+                        break
+                    if not line:
+                        continue
+                    chunk = json.loads(line)
+                    piece = chunk.get("message", {}).get("content", "")
+                    if piece:
+                        full_reply.append(piece)
+                        yield f"data: {json.dumps({'content': piece})}\n\n"
+                    if chunk.get("done"):
+                        break
+        except requests.exceptions.RequestException as e:
+            yield f"data: {json.dumps({'error': str(e)})}\n\n"
+
+        reply_text = "".join(full_reply)
+        if reply_text:
+            conn2 = sqlite3.connect(DB_PATH)
+            conn2.execute(
+                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, 'assistant', ?, ?)",
+                (conv_id, reply_text, time.time()),
+            )
+            conn2.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), conv_id))
+            conn2.commit()
+            conn2.close()
+        yield "data: [DONE]\n\n"
+        clear_generation(str(conv_id), ev)
+
+    return Response(generate(), mimetype="text/event-stream")
+
+
+@app.post("/api/chat/stop")
+def api_chat_stop():
+    data = request.get_json(silent=True) or {}
+    conv_id = str(data.get("conversation_id") or "default")
+    with ACTIVE_GENERATIONS_LOCK:
+        ev = ACTIVE_GENERATIONS.get(conv_id)
+        stopped = False
+        if ev:
+            ev.set()
+            stopped = True
+    return jsonify({"stopped": stopped, "conversation_id": conv_id})
+
+
+init_db()
+
+if __name__ == "__main__":
+    app.run(port=11435)

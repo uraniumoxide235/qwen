@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Qwen Chat
+Comment=Local chat with Qwen via Ollama
+Exec=/usr/bin/bash -lc '"__INSTALL_DIR__/run.sh"'
+Icon=__INSTALL_DIR__/icon.png
+Terminal=false
+Categories=Utility;Development;
+StartupWMClass=Qwen Chat
