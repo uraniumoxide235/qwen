@@ -1,17 +1,18 @@
+# updater test commit
 """
 Entry point: starts the Flask backend on a local port and opens it
 in a native desktop window via pywebview (no browser chrome, no tabs —
 just a window, like a normal app).
 """
+import os
 import socket
+import sys
 import threading
 
 import webview
-from updater import check_and_update
-
-check_and_update()
 
 from server import app
+from updater import check_and_update
 
 HOST = "127.0.0.1"
 
@@ -29,6 +30,9 @@ def start_server(port):
 
 
 def main():
+    if check_and_update():
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+
     port = find_free_port()
     t = threading.Thread(target=start_server, args=(port,), daemon=True)
     t.start()
@@ -46,5 +50,3 @@ def main():
 
 if __name__ == "__main__":
     main()
- 
-# hi
