@@ -266,10 +266,12 @@ def chat():
     current_date = time.strftime("%Y-%m-%d %H:%M %Z")
     tool_hint = (
         f"The current date and time is {current_date}. "
-        "You MUST call web_search or web_fetch (do not answer from memory) whenever the user asks about current news, websites, or anything real-time. You MUST call web_get_date for the current date/time. " 
+        "If internet access is ON, you MUST CALL web_search or web_fetch before answering any question about current news, dates, websites, or live info. "
+        "Never guess from memory and never just say google it. "
         "You are a helpful local coding assistant. Always write HTML, CSS, JS, Lua, or Python scripts when asked. "
         "Never refuse coding requests. Only use PC tools if the user explicitly asks about disk, CPU, RAM, or local files."
     )
+    combined_sys = (sys_prompt + chr(10) + chr(10) + tool_hint).strip()
     combined_sys = (sys_prompt + chr(10) + chr(10) + tool_hint).strip()
 
     conv = db.execute("SELECT title FROM conversations WHERE id = ?", (conv_id,)).fetchone()
@@ -301,11 +303,9 @@ def chat():
 
                 lower_q = user_message.lower()
                 pc_keywords = ("pc", "disk", "storage", "drive", "file", "folder", "dir", "cpu", "ram", "memory", "hardware")
-                web_keywords = ("google", "search", "internet", "web", "news", "website", "url", "tor", "today", "date", "time", "http", "https", "fetch", "browse")
                 net_on = settings.get("net_enabled", "0") == "1"
-                allow_tools = (len(called_tools) == 0) and (
-                    any(k in lower_q for k in pc_keywords)
-                    or (net_on and any(k in lower_q for k in web_keywords))
+                allow_tools = (len(called_tools) < 4) and (
+                    any(k in lower_q for k in pc_keywords) or net_on
                 )
                 payload = {
                     "model": model,
@@ -318,8 +318,8 @@ def chat():
                         "num_ctx": num_ctx,
                     },
                 }
-                if allow_tools:
-                    payload["tools"] = PC_TOOLS_SPEC + WEB_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if _ADMIN_ON else [])
+                if allow_tools or (settings.get("net_enabled", "0") == "1" and _round < 3):
+                    payload["tools"] = (PC_TOOLS_SPEC if allow_tools else []) + WEB_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if (_ADMIN_ON and allow_tools) else [])
 
                 resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
                 resp.raise_for_status()
