@@ -84,6 +84,8 @@ DEFAULT_SETTINGS = {
     "stream_fps": "60",
     "keep_alive": "5m",
     "max_history_chars": "28000",
+    "net_enabled": "0",
+    "tor_enabled": "0",
 }
 
 
@@ -261,7 +263,10 @@ def chat():
     history = _build_history(db, conv_id)
 
     sys_prompt = settings.get("system_prompt", "").strip()
+    current_date = time.strftime("%Y-%m-%d %H:%M %Z")
     tool_hint = (
+        f"The current date and time is {current_date}. "
+        "Use web_get_date, web_search, web_fetch, or tor_check when the user asks about the internet, date, or Tor. " 
         "You are a helpful local coding assistant. Always write HTML, CSS, JS, Lua, or Python scripts when asked. "
         "Never refuse coding requests. Only use PC tools if the user explicitly asks about disk, CPU, RAM, or local files."
     )
@@ -276,6 +281,7 @@ def chat():
     ev = register_generation(str(conv_id))
 
     from pc_readonly import PC_TOOLS_SPEC, run_pc_tool
+    from web_tools import WEB_TOOLS_SPEC, run_web_tool
     try:
         from pc_admin import ADMIN_TOOLS_SPEC, run_admin_tool, is_admin_enabled
         _ADMIN_ON = is_admin_enabled()
@@ -308,7 +314,7 @@ def chat():
                     },
                 }
                 if allow_tools:
-                    payload["tools"] = PC_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if _ADMIN_ON else [])
+                    payload["tools"] = PC_TOOLS_SPEC + WEB_TOOLS_SPEC + (ADMIN_TOOLS_SPEC if _ADMIN_ON else [])
 
                 resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
                 resp.raise_for_status()
@@ -333,7 +339,7 @@ def chat():
                         else:
                             args = raw_args
                         called_tools.add(name)
-                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else run_pc_tool(name, args)
+                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else (run_web_tool(name, args, settings.get("net_enabled", "0") == "1", settings.get("tor_enabled", "0") == "1") if name in {t["function"]["name"] for t in WEB_TOOLS_SPEC} else run_pc_tool(name, args))
                         yield "data: " + json.dumps({"content": "[Tool " + name + "]\n"}) + "\n\n"
                         messages.append({
                             "role": "tool",
@@ -366,7 +372,7 @@ def chat():
                             except Exception:
                                 args = {}
                         called_tools.add(name)
-                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else run_pc_tool(name, args)
+                        result = run_admin_tool(name, args) if (_ADMIN_ON and name.startswith("pc_") and run_admin_tool and name in {t["function"]["name"] for t in ADMIN_TOOLS_SPEC}) else (run_web_tool(name, args, settings.get("net_enabled", "0") == "1", settings.get("tor_enabled", "0") == "1") if name in {t["function"]["name"] for t in WEB_TOOLS_SPEC} else run_pc_tool(name, args))
                         messages.append(msg)
                         messages.append({
                             "role": "tool",
