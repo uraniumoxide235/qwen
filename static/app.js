@@ -86,7 +86,7 @@ function isNearBottom() {
 }
 
 function scrollToBottom(force = false) {
-  if (force || isNearBottom()) messagesEl.scrollTop = messagesEl.scrollHeight;
+  if (force || (qolState.autoScroll && isNearBottom())) messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
 function autoGrow() {
@@ -372,7 +372,7 @@ form.addEventListener("submit", async (e) => {
 if (stopBtn) stopBtn.addEventListener("click", (e) => { e.preventDefault(); stopGeneration(); });
 
 input.addEventListener("keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); }
+  if (e.key === "Enter" && !e.shiftKey && qolState.enterToSend) { e.preventDefault(); form.requestSubmit(); }
 });
 
 document.addEventListener("keydown", (e) => {
@@ -397,6 +397,49 @@ document.addEventListener("click", (e) => {
   });
 });
 
+
+const qolState = {
+  enterToSend: true,
+  autoScroll: true,
+  sidebarWidth: 272,
+  codeFontSize: 12.5,
+  codeButtons: true,
+  codeSaveAutocopy: false,
+  streamFps: 60,
+};
+
+function applyQoL(s) {
+  qolState.enterToSend = s.enter_to_send !== "0";
+  qolState.autoScroll = s.auto_scroll !== "0";
+  qolState.sidebarWidth = parseInt(s.sidebar_width || "272", 10) || 272;
+  qolState.codeFontSize = parseFloat(s.code_font_size || "12.5") || 12.5;
+  qolState.codeButtons = s.code_buttons !== "0";
+  qolState.codeSaveAutocopy = s.code_save_autocopy === "1";
+  qolState.streamFps = parseInt(s.stream_fps || "60", 10) || 60;
+  document.documentElement.style.setProperty("--sidebar-width", qolState.sidebarWidth + "px");
+  document.documentElement.style.setProperty("--code-font-size", qolState.codeFontSize + "px");
+  const appEl = document.querySelector(".app");
+  if (appEl) appEl.style.gridTemplateColumns = qolState.sidebarWidth + "px minmax(0, 1fr)";
+}
+window.__qolState = qolState;
+
+async function loadQoLSettings() {
+  try {
+    const res = await fetch("/api/settings");
+    const s = await res.json();
+    applyQoL(s);
+  } catch (_) {}
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" || e.shiftKey) return;
+  if (!qolState.enterToSend) return;
+  if (e.target && e.target.id === "chat-input") {
+    e.preventDefault();
+    const formEl = document.getElementById("chat-form");
+    if (formEl) formEl.requestSubmit();
+  }
+}, true);
+
 const settingsBtn = document.getElementById("settings-btn");
 const settingsModal = document.getElementById("settings-modal");
 const settingsClose = document.getElementById("settings-close");
@@ -412,6 +455,17 @@ async function openSettings() {
   document.getElementById("set-temperature").value = s.temperature || "0.7";
   document.getElementById("set-top-p").value = s.top_p || "0.9";
   document.getElementById("set-num-ctx").value = s.num_ctx || "4096";
+  document.getElementById("set-snow-enabled").checked = s.snow_enabled !== "0";
+  document.getElementById("set-sidebar-width").value = s.sidebar_width || "272";
+  document.getElementById("set-code-font-size").value = s.code_font_size || "12.5";
+  document.getElementById("set-max-history").value = s.max_history_chars || "28000";
+  document.getElementById("set-keep-alive").value = s.keep_alive || "5m";
+  document.getElementById("set-stream-fps").value = s.stream_fps || "60";
+  document.getElementById("set-enter-to-send").checked = s.enter_to_send !== "0";
+  document.getElementById("set-auto-scroll").checked = s.auto_scroll !== "0";
+  document.getElementById("set-auto-title").checked = s.auto_title !== "0";
+  document.getElementById("set-code-buttons").checked = s.code_buttons !== "0";
+  document.getElementById("set-code-save-autocopy").checked = s.code_save_autocopy === "1";
   settingsModal.hidden = false;
 }
 
@@ -427,6 +481,17 @@ async function saveSettings() {
     temperature: document.getElementById("set-temperature").value,
     top_p: document.getElementById("set-top-p").value,
     num_ctx: document.getElementById("set-num-ctx").value,
+    snow_enabled: document.getElementById("set-snow-enabled").checked ? "1" : "0",
+    sidebar_width: document.getElementById("set-sidebar-width").value,
+    code_font_size: document.getElementById("set-code-font-size").value,
+    max_history_chars: document.getElementById("set-max-history").value,
+    keep_alive: document.getElementById("set-keep-alive").value,
+    stream_fps: document.getElementById("set-stream-fps").value,
+    enter_to_send: document.getElementById("set-enter-to-send").checked ? "1" : "0",
+    auto_scroll: document.getElementById("set-auto-scroll").checked ? "1" : "0",
+    auto_title: document.getElementById("set-auto-title").checked ? "1" : "0",
+    code_buttons: document.getElementById("set-code-buttons").checked ? "1" : "0",
+    code_save_autocopy: document.getElementById("set-code-save-autocopy").checked ? "1" : "0",
   };
   const res = await fetch("/api/settings", {
     method: "POST",
@@ -435,6 +500,16 @@ async function saveSettings() {
   });
   if (res.ok) {
     closeSettings();
+    applyQoL({
+      sidebar_width: document.getElementById("set-sidebar-width").value,
+      code_font_size: document.getElementById("set-code-font-size").value,
+      enter_to_send: document.getElementById("set-enter-to-send").checked ? "1" : "0",
+      auto_scroll: document.getElementById("set-auto-scroll").checked ? "1" : "0",
+      code_buttons: document.getElementById("set-code-buttons").checked ? "1" : "0",
+      code_save_autocopy: document.getElementById("set-code-save-autocopy").checked ? "1" : "0",
+      stream_fps: document.getElementById("set-stream-fps").value,
+    });
+    if (window.__setSnowEnabled) window.__setSnowEnabled(document.getElementById("set-snow-enabled").checked);
     await loadModels();
   }
 }
@@ -450,6 +525,7 @@ if (settingsModal) {
 }
 
 (async function init() {
+  await loadQoLSettings();
   await loadModels();
   await loadConversations();
   showEmptyState();

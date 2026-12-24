@@ -72,6 +72,10 @@
         <label>System prompt
           <textarea id="set-system-prompt" rows="3" placeholder="You are a helpful assistant…"></textarea>
         </label>
+                <label class="checkbox-row">
+          <input id="set-snow-enabled" type="checkbox">
+          <span>Enable snow &amp; holiday lights effect</span>
+        </label>
         <div class="modal-row">
           <label>Temperature
             <input id="set-temperature" type="number" step="0.1" min="0" max="2">
@@ -83,6 +87,51 @@
             <input id="set-num-ctx" type="number" step="512" min="512">
           </label>
         </div>
+        <div class="modal-row">
+          <label>Sidebar width (px)
+            <input id="set-sidebar-width" type="number" min="200" max="420" step="4">
+          </label>
+          <label>Code font size (px)
+            <input id="set-code-font-size" type="number" min="10" max="20" step="0.5">
+          </label>
+          <label>Max history chars
+            <input id="set-max-history" type="number" min="4000" step="1000">
+          </label>
+        </div>
+        <div class="modal-row">
+          <label>Keep model loaded
+            <select id="set-keep-alive">
+              <option value="5m">5 minutes</option>
+              <option value="30m">30 minutes</option>
+              <option value="2h">2 hours</option>
+              <option value="-1">Forever</option>
+              <option value="0">Unload after reply</option>
+            </select>
+          </label>
+          <label>Stream FPS
+            <input id="set-stream-fps" type="number" min="15" max="120" step="5">
+          </label>
+        </div>
+        <label class="checkbox-row">
+          <input id="set-enter-to-send" type="checkbox">
+          <span>Send message with Enter (Shift+Enter for newline)</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="set-auto-scroll" type="checkbox">
+          <span>Auto-scroll while streaming</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="set-auto-title" type="checkbox">
+          <span>Auto-title new conversations</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="set-code-buttons" type="checkbox">
+          <span>Show Copy / Save buttons on code blocks</span>
+        </label>
+        <label class="checkbox-row">
+          <input id="set-code-save-autocopy" type="checkbox">
+          <span>Auto-copy code when clicking Save</span>
+        </label>
       </div>
       <div class="modal-footer">
         <button id="settings-cancel" type="button">Cancel</button>
