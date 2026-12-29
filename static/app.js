@@ -389,7 +389,6 @@ form.addEventListener("submit", async (e) => {
           const detail = ta.query ? ("query: " + ta.query) : (ta.url ? ("url: " + ta.url) : "");
           logActivity("Calling " + n + (detail ? " (" + detail + ")" : ""), kind);
           const name = json.tool_activity.name || "tool";
-          const kind = name.includes("tor") ? "tor" : (name.startsWith("web_") ? "web" : "tool");
           const extra = json.tool_activity.query ? `: ${json.tool_activity.query}` : (json.tool_activity.url ? `: ${json.tool_activity.url}` : "");
           showToolActivity(name + extra, kind);
           continue;
@@ -406,9 +405,12 @@ form.addEventListener("submit", async (e) => {
     }
   } catch (err) {
     if (err && err.name === "AbortError") {
-      if (firstChunk) typingEl.innerHTML = `<em class="msg-stopped">Stopped</em>`;
-      logActivity("Generation stopped by user", "err");
-      else scheduleRender(typingEl, fullText);
+      if (firstChunk) {
+        typingEl.innerHTML = `<em class="msg-stopped">Stopped</em>`;
+        logActivity("Generation stopped by user", "err");
+      } else {
+        scheduleRender(typingEl, fullText);
+      }
     } else {
       typingEl.innerHTML = `<em class="msg-error">Error: ${escapeHtml(String(err))}</em>`;
       logActivity("Error: " + String(err), "err");
