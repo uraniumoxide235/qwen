@@ -382,6 +382,12 @@ form.addEventListener("submit", async (e) => {
         if (payload === "[DONE]") continue;
         let json;
         try { json = JSON.parse(payload); } catch { continue; }
+        if (json.heartbeat) {
+          const hb = json.heartbeat;
+          setActivitySummary("● " + hb.state + " (" + hb.elapsed + "s)");
+          logActivity("Heartbeat #" + hb.elapsed + "s: " + hb.state, "think");
+          continue;
+        }
         if (json.tool_activity) {
           const ta = json.tool_activity;
           const n = ta.name || "tool";
