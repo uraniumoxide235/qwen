@@ -484,6 +484,11 @@ async function openSettings() {
   document.getElementById("set-temperature").value = s.temperature || "0.7";
   document.getElementById("set-top-p").value = s.top_p || "0.9";
   document.getElementById("set-num-ctx").value = s.num_ctx || "4096";
+  const resEl = document.getElementById("set-max-resource");
+  if (resEl) {
+    resEl.value = s.max_resource_percent || "80";
+    document.getElementById("res-val").textContent = resEl.value + "%";
+  }
   document.getElementById("set-snow-enabled").checked = s.snow_enabled !== "0";
   document.getElementById("set-sidebar-width").value = s.sidebar_width || "272";
   document.getElementById("set-code-font-size").value = s.code_font_size || "12.5";
@@ -517,6 +522,7 @@ async function saveSettings() {
     temperature: document.getElementById("set-temperature").value,
     top_p: document.getElementById("set-top-p").value,
     num_ctx: document.getElementById("set-num-ctx").value,
+    max_resource_percent: document.getElementById("set-max-resource") ? document.getElementById("set-max-resource").value : "80",
     snow_enabled: document.getElementById("set-snow-enabled").checked ? "1" : "0",
     sidebar_width: document.getElementById("set-sidebar-width").value,
     code_font_size: document.getElementById("set-code-font-size").value,
@@ -593,4 +599,10 @@ document.addEventListener("input", (e) => {
 window.addEventListener("qwen:abort", () => {
   try { if (activeController) activeController.abort(); } catch (_) {}
   stopGeneration();
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "set-max-resource") {
+    document.getElementById("res-val").textContent = e.target.value + "%";
+  }
 });

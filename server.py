@@ -74,6 +74,7 @@ DEFAULT_SETTINGS = {
     "temperature": "0.7",
     "top_p": "0.9",
     "num_ctx": "4096",
+    "max_resource_percent": "80",
     "snow_enabled": "1",
     "enter_to_send": "1",
     "auto_scroll": "1",
@@ -208,6 +209,7 @@ def rename_conversation(conv_id):
 
 # ---------- chat (streaming + stop + PC tools) ----------
 
+from resource_guard import check_budget
 ACTIVE_GENERATIONS = {}
 ACTIVE_GENERATIONS_LOCK = threading.Lock()
 
@@ -403,6 +405,10 @@ def run_agent_loop(ollama_url, model, messages, temperature, top_p, num_ctx,
 
 @app.route("/api/chat", methods=["POST"])
 def chat():
+    settings_pre = get_settings_dict(get_db())
+    guard = check_budget(settings_pre.get("max_resource_percent", "80"))
+    if not guard["ok"]:
+        return jsonify({"error": guard["reason"]}), 503
     data = request.get_json(force=True)
     conv_id = data["conversation_id"]
     user_message = data["message"]
