@@ -58,6 +58,41 @@ function clearToolActivity() {
   toolActivityEl.hidden = true;
 }
 
+
+const activityStreamEl = document.getElementById("activity-stream");
+const activityLogEl = document.getElementById("activity-log");
+const activitySummaryEl = document.getElementById("activity-summary");
+let activityLines = 0;
+
+function setActivitySummary(text) {
+  if (activitySummaryEl) activitySummaryEl.textContent = text || "idle";
+}
+
+function logActivity(text, kind = "think") {
+  if (!activityStreamEl || !activityLogEl) return;
+  activityStreamEl.hidden = false;
+  const line = document.createElement("div");
+  line.className = "activity-line " + kind;
+  const ts = new Date().toLocaleTimeString();
+  line.innerHTML = `<span class="ts">${ts}</span><span>${escapeHtml(text)}</span>`;
+  activityLogEl.appendChild(line);
+  activityLogEl.scrollTop = activityLogEl.scrollHeight;
+  activityLines++;
+  setActivitySummary(text);
+}
+
+function clearActivity() {
+  if (activityLogEl) activityLogEl.innerHTML = "";
+  activityLines = 0;
+}
+
+const activityToggle = document.getElementById("activity-toggle");
+if (activityToggle && activityLogEl) {
+  activityToggle.addEventListener("click", () => {
+    activityLogEl.style.display = activityLogEl.style.display === "none" ? "flex" : "none";
+  });
+}
+
 function updateTokenMeter({ ctxChars = null, outText = null, streaming = false, startTime = null } = {}) {
   if (!tokenMeterEl) return;
   tokenMeterEl.classList.toggle("streaming", !!streaming);
@@ -314,6 +349,8 @@ form.addEventListener("submit", async (e) => {
   activeController = new AbortController();
   const streamStart = performance.now();
   currentCtxChars += text.length;
+  clearActivity();
+  logActivity("Sending prompt to " + modelSelect.value + "…", "think");
   updateTokenMeter({ ctxChars: currentCtxChars, outText: "", streaming: true, startTime: streamStart });
 
   try {
@@ -346,6 +383,11 @@ form.addEventListener("submit", async (e) => {
         let json;
         try { json = JSON.parse(payload); } catch { continue; }
         if (json.tool_activity) {
+          const ta = json.tool_activity;
+          const n = ta.name || "tool";
+          const kind = n.includes("tor") ? "web" : (n.startsWith("web_") ? "web" : "tool");
+          const detail = ta.query ? ("query: " + ta.query) : (ta.url ? ("url: " + ta.url) : "");
+          logActivity("Calling " + n + (detail ? " (" + detail + ")" : ""), kind);
           const name = json.tool_activity.name || "tool";
           const kind = name.includes("tor") ? "tor" : (name.startsWith("web_") ? "web" : "tool");
           const extra = json.tool_activity.query ? `: ${json.tool_activity.query}` : (json.tool_activity.url ? `: ${json.tool_activity.url}` : "");
@@ -356,7 +398,7 @@ form.addEventListener("submit", async (e) => {
           typingEl.innerHTML = `<em class="msg-error">Error: ${escapeHtml(json.error)}</em>`;
           continue;
         }
-        if (firstChunk) { typingEl.innerHTML = ""; firstChunk = false; }
+        if (firstChunk) { typingEl.innerHTML = ""; firstChunk = false; logActivity("Streaming response…", "think"); }
         fullText += json.content;
         updateTokenMeter({ ctxChars: currentCtxChars, outText: fullText, streaming: true, startTime: streamStart });
         scheduleRender(typingEl, fullText);
@@ -365,15 +407,18 @@ form.addEventListener("submit", async (e) => {
   } catch (err) {
     if (err && err.name === "AbortError") {
       if (firstChunk) typingEl.innerHTML = `<em class="msg-stopped">Stopped</em>`;
+      logActivity("Generation stopped by user", "err");
       else scheduleRender(typingEl, fullText);
     } else {
       typingEl.innerHTML = `<em class="msg-error">Error: ${escapeHtml(String(err))}</em>`;
+      logActivity("Error: " + String(err), "err");
     }
   } finally {
     activeController = null;
     setStreamingUI(false);
     setTimeout(clearToolActivity, 4000);
     updateTokenMeter({ outText: fullText, streaming: false });
+    setActivitySummary("done");
     if (fullText) {
       const bubble = typingEl.closest(".message-bubble");
       if (bubble && !bubble.querySelector(".msg-actions")) {
