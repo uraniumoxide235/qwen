@@ -252,6 +252,152 @@ def _build_history(db, conv_id):
     return [{"role": r["role"], "content": r["content"]} for r in rows]
 
 
+# ---------- tool wiring ----------
+# This is the actual bridge between the model and the PC/web/self-modify
+# tools: it builds the `tools` spec Ollama needs to know these functions
+# exist, and dispatches by name when the model calls one. Previously the
+# app only ever pre-stuffed some keyword-matched context into the system
+# prompt and never told Ollama about tools at all, so the model could
+# never actually decide to call pc_read_file, web_search, etc. itself.
+
+def build_tool_specs(net_on: bool):
+    from pc_readonly import PC_TOOLS_SPEC
+    from pc_admin import is_admin_enabled, ADMIN_TOOLS_SPEC
+    from self_modify import SELF_MODIFY_TOOLS_SPEC
+    from web_tools import WEB_TOOLS_SPEC
+
+    tools = list(PC_TOOLS_SPEC)
+    if net_on:
+        tools += WEB_TOOLS_SPEC
+    if is_admin_enabled():
+        tools += ADMIN_TOOLS_SPEC
+        tools += SELF_MODIFY_TOOLS_SPEC
+    return tools
+
+
+def _tool_names(spec_list):
+    return {t["function"]["name"] for t in spec_list}
+
+
+def dispatch_tool_call(name: str, args: dict, net_on: bool, tor_on: bool):
+    from pc_readonly import PC_TOOLS_SPEC, run_pc_tool
+    from pc_admin import ADMIN_TOOLS_SPEC, run_admin_tool
+    from self_modify import SELF_MODIFY_TOOLS_SPEC, run_self_modify_tool
+    from web_tools import WEB_TOOLS_SPEC, run_web_tool
+
+    if name in _tool_names(PC_TOOLS_SPEC):
+        return run_pc_tool(name, args)
+    if name in _tool_names(ADMIN_TOOLS_SPEC):
+        return run_admin_tool(name, args)
+    if name in _tool_names(SELF_MODIFY_TOOLS_SPEC):
+        return run_self_modify_tool(name, args)
+    if name in _tool_names(WEB_TOOLS_SPEC):
+        return run_web_tool(name, args, net_on, tor_on)
+    return {"ok": False, "error": f"unknown tool: {name}"}
+
+
+def _chunk_text(text, size=40):
+    """Splits an already-complete reply into small pieces so the client
+    still gets a progressive typing effect, after a tool-calling round
+    that had to use a non-streamed Ollama call to see tool_calls reliably."""
+    for i in range(0, len(text), size):
+        yield text[i:i + size]
+
+
+MAX_TOOL_ITERATIONS = 6
+
+
+def run_agent_loop(ollama_url, model, messages, temperature, top_p, num_ctx,
+                    keep_alive, tools, ev, conv_id, net_on, tor_on):
+    options = {"temperature": temperature, "top_p": top_p, "num_ctx": num_ctx}
+    msgs = list(messages)
+    full_reply_parts = []
+    finished_with_content = False
+
+    for _ in range(MAX_TOOL_ITERATIONS):
+        if ev.is_set():
+            break
+
+        payload = {
+            "model": model,
+            "messages": msgs,
+            "stream": False,
+            "keep_alive": keep_alive,
+            "options": options,
+        }
+        if tools:
+            payload["tools"] = tools
+
+        try:
+            resp = requests.post(f"{ollama_url}/api/chat", json=payload, timeout=6000)
+            resp.raise_for_status()
+            chunk = resp.json()
+        except requests.exceptions.RequestException as e:
+            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: [DONE]\n\n"
+            clear_generation(str(conv_id), ev)
+            return
+        except Exception as e:
+            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: [DONE]\n\n"
+            clear_generation(str(conv_id), ev)
+            return
+
+        message = chunk.get("message") or {}
+        tool_calls = message.get("tool_calls") or []
+
+        if not tool_calls:
+            content = message.get("content") or ""
+            full_reply_parts.append(content)
+            finished_with_content = True
+            for piece in _chunk_text(content):
+                if ev.is_set():
+                    break
+                yield "data: " + json.dumps({"content": piece}) + "\n\n"
+            break
+
+        # Model wants to call tool(s): record its turn, run each one, and
+        # feed the results back in for another round.
+        msgs.append(message)
+        for call in tool_calls:
+            fn = call.get("function") or {}
+            name = fn.get("name", "")
+            raw_args = fn.get("arguments") or {}
+            if isinstance(raw_args, str):
+                try:
+                    args = json.loads(raw_args)
+                except Exception:
+                    args = {}
+            else:
+                args = raw_args
+
+            yield "data: " + json.dumps({"tool_activity": {"name": name, "args": args}}) + "\n\n"
+            try:
+                result = dispatch_tool_call(name, args, net_on, tor_on)
+            except Exception as e:
+                result = {"ok": False, "error": f"tool crashed: {e}"}
+            yield "data: " + json.dumps({"tool_result": {"name": name, "result": result}}) + "\n\n"
+            msgs.append({"role": "tool", "content": json.dumps(result)})
+
+    if not finished_with_content:
+        note = "\n\n_Stopped after too many tool calls in a row without a final answer._"
+        full_reply_parts.append(note)
+        yield "data: " + json.dumps({"content": note}) + "\n\n"
+
+    reply_text = "".join(full_reply_parts)
+    if reply_text:
+        conn2 = sqlite3.connect(DB_PATH)
+        conn2.execute(
+            "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+            (conv_id, "assistant", reply_text, time.time()),
+        )
+        conn2.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), conv_id))
+        conn2.commit()
+        conn2.close()
+    yield "data: [DONE]\n\n"
+    clear_generation(str(conv_id), ev)
+
+
 @app.route("/api/chat", methods=["POST"])
 def chat():
     data = request.get_json(force=True)
@@ -281,30 +427,21 @@ def chat():
 
     history = _build_history(db, conv_id)
 
-    from web_tools import build_web_context
-    activities, web_ctx = build_web_context(user_message, net_on, tor_on)
-
-    low = user_message.lower()
-    pc_ctx = []
-    try:
-        from pc_readonly import system_info, disk_usage
-        if any(k in low for k in ("cpu", "ram", "memory", "system", "hostname", "hardware")):
-            activities.append({"name": "pc_system_info"})
-            pc_ctx.append("LOCAL PC SYSTEM INFO: " + json.dumps(system_info()))
-        if any(k in low for k in ("disk", "storage", "drive", "free space", "space")):
-            activities.append({"name": "pc_disk_usage"})
-            pc_ctx.append("LOCAL PC DISK USAGE: " + json.dumps(disk_usage()))
-    except Exception:
-        pass
-
     sys_prompt = settings.get("system_prompt", "").strip()
     current_date = time.strftime("%Y-%m-%d %H:%M %Z")
     base_hint = (
         "Current date/time: " + current_date + ". "
-        "You are a local coding assistant. Always write HTML, CSS, JS, Lua, or Python scripts when asked. Never refuse coding requests. "
-        "Use any LIVE INTERNET DATA or LOCAL PC INFO provided below to answer accurately. Do NOT print raw JSON or tool tags."
+        "You are a local coding assistant with real tools: you can read/list "
+        "PC files and processes, search and fetch the web (when enabled), and "
+        "— when admin mode is enabled — propose file/command changes or "
+        "code self-edits. Those proposing tools only STAGE an action; nothing "
+        "happens until the user approves it in the UI, so call them whenever "
+        "they'd genuinely help, then tell the user an approval is waiting and "
+        "what it's for. Never claim you've already made a change that is only "
+        "staged. Do not fabricate tool output — only report what a tool result "
+        "actually returned."
     )
-    parts = [sys_prompt, base_hint] + pc_ctx + ([web_ctx] if web_ctx else [])
+    parts = [sys_prompt, base_hint]
     combined_sys = "\n\n".join([p for p in parts if p]).strip()
     history = _trim_history([{"role": "system", "content": combined_sys}] + history, max_hist)
 
@@ -315,55 +452,13 @@ def chat():
         db.commit()
 
     ev = register_generation(str(conv_id))
+    tools = build_tool_specs(net_on)
 
     def generate():
-        full_reply = []
-        for act in activities:
-            yield "data: " + json.dumps({"tool_activity": act}) + "\n\n"
-        try:
-            payload = {
-                "model": model,
-                "messages": history,
-                "stream": True,
-                "keep_alive": keep_alive,
-                "options": {
-                    "temperature": temperature,
-                    "top_p": top_p,
-                    "num_ctx": num_ctx,
-                },
-            }
-            with requests.post(f"{ollama_url}/api/chat", json=payload, stream=True, timeout=6000) as resp:
-                resp.raise_for_status()
-                for line in resp.iter_lines():
-                    if ev.is_set():
-                        resp.close()
-                        break
-                    if not line:
-                        continue
-                    chunk = json.loads(line)
-                    piece = (chunk.get("message") or {}).get("content") or ""
-                    if piece:
-                        full_reply.append(piece)
-                        yield "data: " + json.dumps({"content": piece}) + "\n\n"
-                    if chunk.get("done"):
-                        break
-        except requests.exceptions.RequestException as e:
-            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
-        except Exception as e:
-            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
-
-        reply_text = "".join(full_reply)
-        if reply_text:
-            conn2 = sqlite3.connect(DB_PATH)
-            conn2.execute(
-                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
-                (conv_id, "assistant", reply_text, time.time()),
-            )
-            conn2.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), conv_id))
-            conn2.commit()
-            conn2.close()
-        yield "data: [DONE]\n\n"
-        clear_generation(str(conv_id), ev)
+        yield from run_agent_loop(
+            ollama_url, model, history, temperature, top_p, num_ctx,
+            keep_alive, tools, ev, conv_id, net_on, tor_on,
+        )
 
     return Response(generate(), mimetype="text/event-stream")
 
@@ -383,6 +478,70 @@ def api_chat_stop():
             v.set()
             stopped = True
     return jsonify({"stopped": stopped, "conversation_id": conv_id})
+
+
+# ---------- staged action / self-modification approval ----------
+# These are the ONLY code paths that actually execute a write, delete,
+# move, mkdir, shell command, or code self-edit. They are reachable only
+# by a direct HTTP request from the UI (the user clicking Approve/Reject),
+# never from inside the model's own tool-calling loop in run_agent_loop().
+
+@app.route("/api/actions", methods=["GET"])
+def api_list_actions():
+    from pending_actions import list_actions
+    return jsonify({"actions": list_actions()})
+
+
+@app.route("/api/actions/<action_id>", methods=["GET"])
+def api_get_action(action_id):
+    from pending_actions import get_action
+    rec = get_action(action_id)
+    if not rec:
+        return jsonify({"ok": False, "error": "not found"}), 404
+    return jsonify({"ok": True, "action": rec})
+
+
+@app.post("/api/actions/approve")
+def api_approve_action():
+    from pc_admin import apply_staged_admin_action
+    action_id = (request.get_json(silent=True) or {}).get("action_id", "")
+    return jsonify(apply_staged_admin_action(action_id))
+
+
+@app.post("/api/actions/reject")
+def api_reject_action():
+    from pending_actions import reject_action
+    action_id = (request.get_json(silent=True) or {}).get("action_id", "")
+    return jsonify(reject_action(action_id))
+
+
+@app.route("/api/self_modify", methods=["GET"])
+def api_list_self_modify():
+    from self_modify import list_pending_changes
+    return jsonify({"changes": list_pending_changes()})
+
+
+@app.route("/api/self_modify/<change_id>", methods=["GET"])
+def api_get_self_modify(change_id):
+    from self_modify import get_pending_change
+    rec = get_pending_change(change_id)
+    if not rec:
+        return jsonify({"ok": False, "error": "not found"}), 404
+    return jsonify({"ok": True, "change": rec})
+
+
+@app.post("/api/self_modify/approve")
+def api_approve_self_modify():
+    from self_modify import apply_change
+    change_id = (request.get_json(silent=True) or {}).get("change_id", "")
+    return jsonify(apply_change(change_id))
+
+
+@app.post("/api/self_modify/reject")
+def api_reject_self_modify():
+    from self_modify import reject_change
+    change_id = (request.get_json(silent=True) or {}).get("change_id", "")
+    return jsonify(reject_change(change_id))
 
 
 # ---------- register upload + read-only PC routes ----------
