@@ -210,6 +210,7 @@ def rename_conversation(conv_id):
 # ---------- chat (streaming + stop + PC tools) ----------
 
 from resource_guard import check_budget
+from conference import create_session, get_session, update_session, assign_roles, build_agent_messages, run_conference_turn
 ACTIVE_GENERATIONS = {}
 ACTIVE_GENERATIONS_LOCK = threading.Lock()
 
@@ -560,6 +561,111 @@ from pc_readonly import register_pc_readonly
 
 register_workspace_upload(app)
 register_pc_readonly(app)
+
+
+# ---------- conference routes ----------
+
+@app.route("/api/conference/create", methods=["POST"])
+def api_conf_create():
+    data = request.get_json(silent=True) or {}
+    conv_id = int(data.get("conversation_id") or 1)
+    seats = max(1, min(12, int(data.get("seats") or 4)))
+    sess = create_session(conv_id, seats)
+    return jsonify({"ok": True, "session": sess})
+
+
+@app.route("/api/conference/session/<int:sid>", methods=["GET", "POST"])
+def api_conf_session(sid):
+    if request.method == "GET":
+        sess = get_session(sid)
+        if not sess:
+            return jsonify({"error": "not found"}), 404
+        return jsonify({"ok": True, "session": sess})
+    data = request.get_json(silent=True) or {}
+    sess = update_session(
+        sid,
+        models=data.get("models"),
+        goal=data.get("goal"),
+        briefing=data.get("briefing"),
+        status=data.get("status"),
+    )
+    if not sess:
+        return jsonify({"error": "not found"}), 404
+    return jsonify({"ok": True, "session": sess})
+
+
+@app.route("/api/conference/go", methods=["POST"])
+def api_conf_go():
+    data = request.get_json(silent=True) or {}
+    sid = int(data.get("session_id") or 0)
+    sess = get_session(sid)
+    if not sess:
+        return jsonify({"error": "session not found"}), 404
+    models = sess.get("models") or []
+    if not models or any(not m for m in models):
+        return jsonify({"error": "Assign a model to every seat before /go"}), 400
+    if not (sess.get("goal") or "").strip():
+        return jsonify({"error": "Set a Goal before /go"}), 400
+
+    settings = get_settings_dict(get_db())
+    guard = check_budget(settings.get("max_resource_percent", "80"))
+    if not guard["ok"]:
+        return jsonify({"error": guard["reason"]}), 503
+
+    ollama_url = settings.get("ollama_url", OLLAMA_URL).rstrip("/")
+    temperature = float(settings.get("temperature", "0.7"))
+    top_p = float(settings.get("top_p", "0.9"))
+    num_ctx = int(settings.get("num_ctx", "4096"))
+    keep_alive = settings.get("keep_alive", "5m")
+    num_thread = guard["max_threads"]
+    goal = sess.get("goal") or ""
+    briefing = sess.get("briefing") or ""
+    roles = assign_roles(len(models))
+    ev = register_generation(str(sess["conversation_id"]))
+
+    def generate():
+        transcript = []
+        full_log = []
+        try:
+            for idx, model_name in enumerate(models):
+                if ev.is_set():
+                    break
+                role_name, role_desc = roles[idx]
+                yield "data: " + json.dumps({"tool_activity": {"name": "Conference: " + role_name + " (" + model_name + ")"}}) + "\n\n"
+                header = "\n### " + role_name + " (" + model_name + ")\n"
+                yield "data: " + json.dumps({"content": header}) + "\n\n"
+                msgs = build_agent_messages(role_name, role_desc, model_name, goal, briefing, transcript)
+                res = run_conference_turn(
+                    ollama_url, model_name, msgs, temperature, top_p, num_ctx, num_thread, keep_alive, ev, MAX_TIMEOUT
+                )
+                if not res.get("ok"):
+                    err = res.get("error", "error")
+                    if err != "stopped":
+                        yield "data: " + json.dumps({"content": "[Error: " + err + "]\n"}) + "\n\n"
+                    break
+                reply = (res.get("content") or "").strip()
+                yield "data: " + json.dumps({"content": reply + "\n\n"}) + "\n\n"
+                transcript.append("[" + role_name + " - " + model_name + "]: " + reply)
+                full_log.append(header + reply)
+        except Exception as e:
+            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+
+        reply_text = "".join(full_log).strip()
+        if reply_text:
+            conn2 = sqlite3.connect(DB_PATH)
+            conn2.execute(
+                "INSERT INTO messages (conversation_id, role, content, created_at) VALUES (?, ?, ?, ?)",
+                (sess["conversation_id"], "assistant", reply_text, time.time()),
+            )
+            conn2.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (time.time(), sess["conversation_id"]))
+            conn2.commit()
+            conn2.close()
+        update_session(sid, status="done")
+        clear_generation(str(sess["conversation_id"]), ev)
+        yield "data: [DONE]\n\n"
+
+    return Response(generate(), mimetype="text/event-stream")
+
 
 init_db()
 
