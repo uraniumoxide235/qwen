@@ -263,7 +263,10 @@ def _build_history(db, conv_id):
 def build_tool_specs(net_on: bool):
     from pc_readonly import PC_TOOLS_SPEC
     from pc_admin import is_admin_enabled, ADMIN_TOOLS_SPEC
-    from self_modify import SELF_MODIFY_TOOLS_SPEC
+    try:
+        from self_modify import SELF_MODIFY_TOOLS_SPEC
+    except Exception:
+        SELF_MODIFY_TOOLS_SPEC = []
     from web_tools import WEB_TOOLS_SPEC
 
     tools = list(PC_TOOLS_SPEC)
